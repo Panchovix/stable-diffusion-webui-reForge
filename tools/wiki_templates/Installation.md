@@ -25,4 +25,4 @@ Stop the WebUI. In your reForge checkout, run `git pull --ff-only` and start the
 
 * [SDNQ](@wiki/SDNQ) offers load-time weight quantization and quantized attention.
 * RTX Video Super Resolution appears in the upscaler list, including for video frames, with `nvidia-vfx` 0.2.0.0 or later in the environment, a CUDA 13 build of PyTorch, an RTX GPU and a compatible NVIDIA driver. Older packages are ignored with a warning.
-* [Launch options](@wiki/Launch-options) covers memory, device visibility, precision and attention kernels.
+* [Launch options](@wiki/Launch-options) covers the full command line, including [checkpoint and model folders](@wiki/Launch-options#model-directories), memory, device selection, attention and the API.

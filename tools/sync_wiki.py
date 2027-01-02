@@ -33,12 +33,16 @@ GUIDES = {
     "examples/README.md": "Examples",
     "extensions_contract.md": "Extension-development",
     "gradio6_extensions.md": "Extensions",
+    "launch_options.md": "Launch-options",
     "model_families.md": "Model-families",
     "multigpu.md": "MultiGPU",
     "sdnq.md": "SDNQ",
     "supported_models.md": "Supported-models",
 }
-MANUAL = {"Home", "_Sidebar", "_Footer", "Backend", "Branches", "Launch-options"}
+MANUAL = {"Home", "_Sidebar", "_Footer", "Backend", "Branches"}
+# Only adopt the reviewed manual page from Wiki commit 93395a8. Any later
+# hand edit must be reconciled first. The manifest takes over after this sync.
+MANUAL_LAUNCH_SHA256 = "ddea60c9f5b71be8f3fb564ac557fc0443c5c1aeb5d0c044b6a3486a1cc9fe6f"
 FAMILIES = {
     "Image": {"MOSS-Image", "Anima", "MiniMax H3 Image", "Krea2", "Flux2", "Ideogram 4.6"},
     "Video": {"MiniMax H3", "LTX 2.5", "Wan 2.2 14B", "Wan Fun Control", "Wan Fun Camera",
@@ -293,9 +297,14 @@ def sync(wiki, root=ROOT):
             if hashlib.sha256(old).hexdigest() != prior.get("sha256"):
                 raise ValueError(f"Manual edits in {filename}. Reconcile them with docs/{source} before syncing.")
         elif path.exists():
-            if source not in GUIDES or manifest.exists() or path.read_bytes() != data:
+            old = path.read_bytes()
+            initial = source in GUIDES and not manifest.exists() and old == data
+            migrate_launch = (
+                filename == "Launch-options.md" and source == "launch_options.md"
+                and manifest.exists() and hashlib.sha256(old).hexdigest() == MANUAL_LAUNCH_SHA256
+            )
+            if not (initial or migrate_launch):
                 raise ValueError(f"Cannot adopt existing Wiki page {filename}. Review its contents first.")
-            old = data
         else:
             old = None
         if data != old:

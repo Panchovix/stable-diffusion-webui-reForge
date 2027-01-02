@@ -1,11 +1,13 @@
 """Offline tests. From the repository root: python3 -m unittest test.test_sync_wiki."""
 
+import hashlib
 import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -61,6 +63,41 @@ class WikiSyncTests(unittest.TestCase):
         self.assertEqual(self.sync(), {wiki.STATE} | new_pages)
         self.assertEqual(files, self.snapshot())
         self.assertFalse(self.sync())
+
+    def test_migrate_only_the_reviewed_manual_launch_reference(self):
+        self.sync()
+        manifest = self.dest / wiki.STATE
+        entries = json.loads(manifest.read_text())
+        entries.pop("Launch-options.md")
+        manifest.write_text(json.dumps(entries))
+        page = self.dest / "Launch-options.md"
+        old = b"Previously reviewed manual guide\n"
+        with patch.object(wiki, "MANUAL_LAUNCH_SHA256", hashlib.sha256(old).hexdigest()):
+            page.write_bytes(old + b"Edited after review\n")
+            before = self.snapshot()
+            with self.assertRaisesRegex(ValueError, "Cannot adopt existing Wiki page Launch-options"):
+                self.sync()
+            self.assertEqual(before, self.snapshot())
+
+            page.write_bytes(old)
+            self.assertEqual(self.sync(), {page.name, wiki.STATE})
+            self.assertIn("`--ckpt-dir`", self.page("Launch-options"))
+            self.assertIn("## Model directories", self.page("Launch-options"))
+            self.assertFalse(self.sync())
+
+            # Even the formerly accepted manual text now counts as a conflict.
+            page.write_bytes(old)
+            with self.assertRaisesRegex(ValueError, "Manual edits in Launch-options"):
+                self.sync()
+
+    def test_launch_guide_updates_and_links(self):
+        self.sync()
+        self.assertIn(f"{wiki.WIKI}/Launch-options#model-directories", self.page("Model-families"))
+        self.assertIn(f"{wiki.WIKI}/Model-families", self.page("Launch-options"))
+        with (self.docs / "launch_options.md").open("a", encoding="utf-8") as f:
+            f.write("\nLaunch update.\n")
+        self.assertEqual(self.sync(), {"Launch-options.md", wiki.STATE})
+        self.assertIn("Launch update.", self.page("Launch-options"))
 
     def test_introductions_reach_their_primary_pages(self):
         self.sync()

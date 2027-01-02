@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'modules/cmd_args.py'
+      - 'modules_forge/args_parser.py'
+      - 'extensions-builtin/*/preload.py'
+      - 'test/test_launch_options.py'
+      - 'test/test_sync_wiki.py'
       - 'tools/sync_wiki.py'
       - 'tools/wiki_templates/**'
       - '.github/workflows/sync_wiki.yml'
@@ -33,7 +38,7 @@ jobs:
         working-directory: source
         run: |
           set -euo pipefail
-          python3 -B -m unittest test.test_sync_wiki
+          python3 -B -m unittest test.test_sync_wiki test.test_launch_options
           python3 -B tools/sync_wiki.py --wiki-dir ../wiki
       - name: Publish changed pages
         working-directory: wiki
