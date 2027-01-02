@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image, ImageOps, ImageFilter, ImageEnhance, UnidentifiedImageError
 import gradio as gr
 
-from modules import images# as imgutil
+from modules import images, seed_utils
 from modules.infotext_utils import create_override_settings_dict, parse_generation_parameters
 from modules.processing import Processed, StableDiffusionProcessingImg2Img, process_images
 from modules.shared import opts, state
@@ -80,6 +80,10 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
     prompt = p.prompt
     negative_prompt = p.negative_prompt
     seed = p.seed
+    seed_text = getattr(p, "seed_text", None)
+    png_fields = set(png_info_props or ())
+    if "Seed" in png_fields:
+        png_fields.add("Seed text")
     cfg_scale = p.cfg_scale
     sampler_name = p.sampler_name
     steps = p.steps
@@ -138,7 +142,7 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
                     info_img = images.read(info_img_path)
                 geninfo, _ = images.read_info_from_image(info_img)
                 parsed_parameters = parse_generation_parameters(geninfo)
-                parsed_parameters = {k: v for k, v in parsed_parameters.items() if k in (png_info_props or {})}
+                parsed_parameters = {k: v for k, v in parsed_parameters.items() if k in png_fields}
             except Exception:
                 parsed_parameters = {}
 
@@ -153,7 +157,11 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
 
             p.prompt = prompt + (" " + parsed_parameters["Prompt"] if "Prompt" in parsed_parameters else "")
             p.negative_prompt = negative_prompt + (" " + parsed_parameters["Negative prompt"] if "Negative prompt" in parsed_parameters else "")
-            p.seed = _parse_number("Seed", seed, int)
+            # Keep the batch fallback for malformed PNG numbers. Labels accompany a valid Seed.
+            if _parse_number("Seed", None, int) is not None:
+                seed_utils.set_seed(p, seed_utils.seed_for_display(parsed_parameters))
+            else:
+                p.seed, p.seed_text = seed, seed_text
             metadata_cfg = _parse_number("CFG scale", cfg_scale, float)
             p.cfg_scale = metadata_cfg if isfinite(metadata_cfg) else cfg_scale
             p.sampler_name = parsed_parameters.get("Sampler", sampler_name)

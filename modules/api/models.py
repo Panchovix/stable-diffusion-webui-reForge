@@ -9,6 +9,7 @@ from typing import Annotated, Any, Optional, Literal, Union
 from inflection import underscore
 from modules.paths_internal import normalized_filepath
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img
+from modules.seed_utils import parse_seed
 from modules.shared import sd_upscalers, opts, parser
 from modules_forge import family_hints
 
@@ -65,6 +66,8 @@ class PydanticModelGenerator:
             if field_type == 'Image':
                 # images are sent as base64 strings via API
                 field_type = 'str'
+            elif k in ("seed", "subseed"):
+                field_type = Annotated[field_type, BeforeValidator(parse_seed)]
 
             return Optional[field_type]
 

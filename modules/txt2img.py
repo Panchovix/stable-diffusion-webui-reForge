@@ -2,7 +2,7 @@ import json
 from contextlib import closing
 
 import modules.scripts
-from modules import processing, infotext_utils
+from modules import processing, infotext_utils, seed_utils
 from modules.infotext_utils import create_override_settings_dict, parse_generation_parameters
 from modules.shared import opts
 import modules.shared as shared
@@ -135,8 +135,8 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     infotext_entry = infotexts[gallery_index] if gallery_index < len(infotexts) else None
     parameters = parse_generation_parameters(infotext_entry or "", [], extract_styles=False)
     if shared.opts.txt2img_upscale_same_seed:
-        p.seed = parameters.get('Seed', -1)
-        p.subseed = parameters.get('Variation seed', -1)
+        seed_utils.set_seed(p, seed_utils.seed_for_display(parameters))
+        seed_utils.set_seed(p, seed_utils.seed_for_display(parameters, variation=True), variation=True)
     if "Original Size" in parameters or (p.width, p.height) != (orig_width, orig_height):
         p.extra_generation_params["Original Size"] = parameters.get("Original Size", f"{orig_width}x{orig_height}")
 

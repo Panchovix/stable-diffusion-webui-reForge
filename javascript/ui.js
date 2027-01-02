@@ -643,7 +643,7 @@ function updateImg2imgResizeToTextAfterChangingImage() {
 
 
 function setRandomSeed(elem_id) {
-    var input = gradioApp().querySelector("#" + elem_id + " input");
+    var input = gradioApp().querySelector("#" + elem_id + " :is(textarea, input)");
     if (!input) return [];
 
     input.value = "-1";

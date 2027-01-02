@@ -214,6 +214,10 @@ class UiLoadsave:
                 if isinstance(new_value, tuple):
                     new_value = new_value[0]
 
+            # Older UI configs store integer defaults for controls that now accept text.
+            if isinstance(component, gr.Textbox) and isinstance(old_value, int):
+                old_value = str(old_value)
+
             if new_value == old_value:
                 continue
 

@@ -51,6 +51,14 @@ MOSS-Image, Anima, MiniMax H3 (video with audio, and MiniMax H3 Image), LTX 2.5 
 
 The other model classes the backend knows, with their status: [supported_models.md](supported_models.md).
 
+## Text seeds
+
+Enter an integer or a label in **Seed** or **Variation seed**. The same fields in the txt2img and img2img API accept strings (`"seed": "Rinkah-2027"` and `"subseed": "azul"`). Set a positive variation strength to use the second seed. Blank fields and `-1` choose random numbers. Integer strings such as `00123` keep their numeric value.
+
+reForge converts each label to the unsigned CRC32 of its UTF-8 bytes. Case and spaces matter. For example, `Rinkah-2027` gives `2754877823`. PNG metadata records the effective numbers in `Seed` and `Variation seed` and the original labels in `Seed text` and `Variation seed text`. PNG Info and the reuse buttons restore a label when it matches the number. For a later batch image with an incremented seed, they restore the exact number for that image.
+
+In X/Y/Z Plot, the **Seed** and **Var. seed** axes accept labels, integers and numeric ranges together. Use CSV quotes around a label containing a comma, as in `blue, "sunset, winter", 10-12`. Numeric ranges still expand into individual seeds.
+
 ## Importing SwarmUI and ComfyUI PNGs
 
 Open **PNG Info**, upload the original PNG and select **Send to txt2media**. Check **Import notes** for unavailable files or sampling options. You can expand the original metadata to inspect the source. The same conversion is available at `POST /sdapi/v1/png-info`. Its `info` field contains the reForge infotext, `parameters` contains the parsed values and `items` retains the original metadata.

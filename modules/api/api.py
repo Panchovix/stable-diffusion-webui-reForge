@@ -24,6 +24,7 @@ from secrets import compare_digest
 import modules.shared as shared
 from modules import model_dirs, sd_samplers, deepbooru, sd_hijack, images, scripts, ui, postprocessing, processing, errors, restart, shared_items, script_callbacks, infotext_utils, sd_models, sd_schedulers
 from modules.api import models
+from modules.seed_utils import parse_seed
 from modules.shared import opts
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img, process_images
 from PIL import Image, PngImagePlugin
@@ -657,7 +658,7 @@ class Api:
         params = infotext_utils.parse_generation_parameters(request.infotext)
 
         def get_field_value(field, params):
-            value = field.function(params) if field.function else params.get(field.label)
+            value = field.function(params) if field.function else infotext_utils.pasted_field_value(params, field.label)
             if value is None:
                 return None
 
@@ -671,6 +672,10 @@ class Api:
 
             if isinstance(value, dict) and value.get('__type__') in ('generic_update', 'update'):  # a gr.update from Gradio 3 or 4 rather than a value
                 value = value.get('value')
+
+            # Infotext assigns fields after Pydantic validation.
+            if field.api in ("seed", "subseed"):
+                return parse_seed(value)
 
             if value is not None and isinstance(target_type, type) and not isinstance(value, target_type):
                 if target_type is bool and isinstance(value, str):

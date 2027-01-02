@@ -52,6 +52,7 @@ def check_batch_infotext(root: Path) -> None:
                 "prompt": p.prompt,
                 "negative_prompt": p.negative_prompt,
                 "seed": p.seed,
+                "seed_text": getattr(p, "seed_text", None),
                 "cfg_scale": p.cfg_scale,
                 "sampler_name": p.sampler_name,
                 "steps": p.steps,
@@ -100,6 +101,7 @@ def check_batch_infotext(root: Path) -> None:
         "prompt": "base prompt extra cat",
         "negative_prompt": "base neg blurry",
         "seed": 9876,
+        "seed_text": None,
         "cfg_scale": 4.5,
         "sampler_name": "DPM++ 2M",
         "steps": 12,
@@ -123,6 +125,13 @@ def check_batch_infotext(root: Path) -> None:
         (20, 7.0, 42),
         (15, 7.0, -1),
     ], res
+
+    label = 'p\nSteps: 4, Seed: 2754877823, Seed text: "Rinkah-2027", Size: 16x16'
+    res = run_case([label, label.replace("2754877823", "2754877824"), None])
+    assert [(r["seed"], r["seed_text"]) for r in res] == [
+        (2754877823, "Rinkah-2027"), (2754877824, None), (111, None),
+    ]
+    assert run_case([label], props=["Prompt"])[0]["seed_text"] is None
 
     # 3. Checkpoint override fallback writes model_info.name (str), never the CheckpointInfo object.
     res = run_case(

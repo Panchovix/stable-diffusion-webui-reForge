@@ -8,6 +8,7 @@ import gradio as gr
 
 from modules import sd_samplers, sd_schedulers, errors, sd_models, sd_vae, shared
 from modules.processing import Processed, StableDiffusionProcessingTxt2Img, process_images
+from modules.seed_utils import parse_seed, set_seed
 from modules.shared import state
 
 
@@ -114,9 +115,9 @@ prompt_tags = {
     "prompt": process_string_tag,
     "negative_prompt": process_string_tag,
     "styles": process_styles_tag,
-    "seed": process_int_tag,
+    "seed": parse_seed,
     "subseed_strength": process_float_tag,
-    "subseed": process_int_tag,
+    "subseed": parse_seed,
     "seed_resize_from_h": process_int_tag,
     "seed_resize_from_w": process_int_tag,
     "sampler_index": process_int_tag,
@@ -286,6 +287,8 @@ class Script(scripts.Script):
             for k, v in args.items():
                 if k == "sd_model":
                     copy_p.override_settings['sd_model_checkpoint'] = v
+                elif k in ("seed", "subseed"):
+                    set_seed(copy_p, v, variation=k == "subseed")
                 elif k == "clip_skip":
                     copy_p.override_settings['CLIP_stop_at_last_layers'] = v
                 elif k == "sd_vae":

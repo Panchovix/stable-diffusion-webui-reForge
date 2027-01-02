@@ -145,6 +145,10 @@ def run_checks():
         txt_attrs_ok and img_attrs_ok
     )
 
+    checks["prompt lines accept seed labels and numeric variation seeds"] = (
+        pff.cmdargs('--seed "Rinkah 2027" --subseed 012') == {"seed": "Rinkah 2027", "subseed": 12}
+    )
+
     # 6. Script.run() isolation & behavior
     script = pff.Script()
     captured = []

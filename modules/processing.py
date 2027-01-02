@@ -19,6 +19,7 @@ from typing import Any
 
 import modules.sd_hijack
 from modules import devices, prompt_parser, masking, sd_samplers, lowvram, infotext_utils, extra_networks, sd_vae_approx, scripts, sd_samplers_common, errors, rng, profiling, model_dirs
+from modules import seed_utils
 from modules.rng import slerp # noqa: F401
 from modules.sd_hijack import model_hijack
 from modules.sd_samplers_common import images_tensor_to_samples, decode_first_stage, approximation_indexes
@@ -184,8 +185,10 @@ class StableDiffusionProcessing:
     prompt_for_display: str = None
     negative_prompt: str = ""
     styles: list[str] = None
-    seed: int = -1
-    subseed: int = -1
+    seed: int | str = -1
+    subseed: int | str = -1
+    seed_text: str | None = field(default=None, init=False)
+    subseed_text: str | None = field(default=None, init=False)
     subseed_strength: float = 0
     seed_resize_from_h: int = -1
     seed_resize_from_w: int = -1
@@ -335,6 +338,9 @@ class StableDiffusionProcessing:
             self.subseed_strength = 0
             self.seed_resize_from_h = 0
             self.seed_resize_from_w = 0
+
+        # API and direct calls. The UI supplies these later in ScriptSeed.setup.
+        seed_utils.resolve_text_seeds(self)
 
         self.cached_uc = StableDiffusionProcessing.cached_uc
         self.cached_c = StableDiffusionProcessing.cached_c
@@ -845,13 +851,8 @@ def decode_latent_batch(model, batch, target_device=None, check_for_nans=False):
 
 
 def get_fixed_seed(seed):
-    if seed == '' or seed is None:
-        seed = -1
-    elif isinstance(seed, str):
-        try:
-            seed = int(seed)
-        except Exception:
-            seed = -1
+    if seed is None or isinstance(seed, str):
+        seed = seed_utils.normalize_seed(seed)
 
     if seed == -1:
         return int(random.randrange(4294967294))
@@ -860,6 +861,7 @@ def get_fixed_seed(seed):
 
 
 def fix_seed(p):
+    seed_utils.resolve_text_seeds(p)
     p.seed = get_fixed_seed(p.seed)
     p.subseed = get_fixed_seed(p.subseed)
 
@@ -962,6 +964,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "CFG scale": p.cfg_scale,
         "Image CFG scale": getattr(p, 'image_cfg_scale', None),
         "Seed": p.all_seeds[0] if use_main_prompt else all_seeds[index],
+        "Seed text": getattr(p, "seed_text", None),
         "Face restoration": opts.face_restoration_model if p.restore_faces else None,
         "Size": f"{p.width}x{p.height}",
         "Model hash": p.sd_model_hash if opts.add_model_hash_to_info else None,
@@ -977,6 +980,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
             "reflective vae padding": "Enabled" if sd_vae.is_vae_reflective_padding_active(p.sd_model) else None,
         }),
         "Variation seed": (None if p.subseed_strength == 0 else (p.all_subseeds[0] if use_main_prompt else all_subseeds[index])),
+        "Variation seed text": None if p.subseed_strength == 0 else getattr(p, "subseed_text", None),
         "Variation seed strength": (None if p.subseed_strength == 0 else p.subseed_strength),
         "Seed resize from": (None if p.seed_resize_from_w <= 0 or p.seed_resize_from_h <= 0 else f"{p.seed_resize_from_w}x{p.seed_resize_from_h}"),
         "Denoising strength": p.extra_generation_params.get("Denoising strength"),
@@ -1007,7 +1011,13 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
             errors.report(f'Error creating infotext for key "{key}"', exc_info=True)
             generation_params[key] = None
 
-    generation_params_text = ", ".join([k if k == v else f'{k}: {infotext_utils.quote(v)}' for k, v in generation_params.items() if v is not None])
+    def format_param(key, value):
+        # Always quote free-form labels, even when the label equals its field name.
+        if key in ("Seed text", "Variation seed text"):
+            return f"{key}: {json.dumps(value, ensure_ascii=False)}"
+        return key if key == value else f"{key}: {infotext_utils.quote(value)}"
+
+    generation_params_text = ", ".join(format_param(k, v) for k, v in generation_params.items() if v is not None)
 
     negative_prompt_text = f"\nNegative prompt: {negative_prompt}" if negative_prompt else ""
 
@@ -1246,6 +1256,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     else:
         assert p.prompt is not None
 
+    seed_utils.resolve_text_seeds(p)
     seed = get_fixed_seed(p.seed)
     subseed = get_fixed_seed(p.subseed)
 

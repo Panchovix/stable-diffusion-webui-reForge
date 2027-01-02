@@ -14,6 +14,7 @@ import gradio as gr
 
 from modules import devices, extra_networks, images, sd_samplers, processing, sd_models, sd_vae, sd_schedulers, shared_items, errors
 from modules.processing import process_images, Processed, StableDiffusionProcessingTxt2Img
+from modules.seed_utils import normalize_seed, parse_seed, set_seed
 from modules.shared import opts, state
 import modules.shared as shared
 import modules.sd_samplers
@@ -220,8 +221,12 @@ def list_to_csv_string(data_list):
         return o.getvalue().strip()
 
 
+def csv_string_to_list(data_str):
+    return list(chain.from_iterable(csv.reader(StringIO(data_str), skipinitialspace=True)))
+
+
 def csv_string_to_list_strip(data_str):
-    return list(map(str.strip, chain.from_iterable(csv.reader(StringIO(data_str), skipinitialspace=True))))
+    return list(map(str.strip, csv_string_to_list(data_str)))
 
 
 class AxisOption:
@@ -250,8 +255,8 @@ class AxisOptionTxt2Img(AxisOption):
 
 axis_options = [
     AxisOption("Nothing", str, do_nothing, format_value=format_nothing),
-    AxisOption("Seed", int, apply_field("seed")),
-    AxisOption("Var. seed", int, apply_field("subseed")),
+    AxisOption("Seed", parse_seed, lambda p, x, xs: set_seed(p, x), prepare=csv_string_to_list),
+    AxisOption("Var. seed", parse_seed, lambda p, x, xs: set_seed(p, x, variation=True), prepare=csv_string_to_list),
     AxisOption("Var. strength", float, apply_field("subseed_strength")),
     AxisOption("Steps", int, apply_field("steps")),
     AxisOptionTxt2Img("Hires steps", int, apply_field("hr_second_pass_steps")),
@@ -384,6 +389,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
             processed_result.images = [None] * list_size
             processed_result.all_prompts = [None] * list_size
             processed_result.all_seeds = [None] * list_size
+            processed_result.all_subseeds = [None] * list_size
             processed_result.infotexts = [None] * list_size
             processed_result.index_of_first_image = 1
 
@@ -401,6 +407,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
             processed_result.images[idx] = process_image
             processed_result.all_prompts[idx] = processed.prompt
             processed_result.all_seeds[idx] = processed.seed
+            processed_result.all_subseeds[idx] = processed.subseed
             processed_result.infotexts[idx] = processed.infotexts[0]
         else:
             cell_mode = "P"
@@ -461,6 +468,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
         processed_result.images.insert(i, grid)
         processed_result.all_prompts.insert(i, processed_result.all_prompts[start_index])
         processed_result.all_seeds.insert(i, processed_result.all_seeds[start_index])
+        processed_result.all_subseeds.insert(i, processed_result.all_subseeds[start_index])
         processed_result.infotexts.insert(i, processed_result.infotexts[start_index])
 
     z_grid = images.image_grid(processed_result.images[:z_count], rows=1)
@@ -469,8 +477,28 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
         z_grid = images.draw_grid_annotations(z_grid, z_sub_grid_max_w, z_sub_grid_max_h, title_texts, [[images.GridAnnotation()]])
     processed_result.images.insert(0, z_grid)
     processed_result.infotexts.insert(0, processed_result.infotexts[0])
+    # Keep the metadata aligned with image indices until all requested files are saved.
+    processed_result.all_prompts.insert(0, processed_result.all_prompts[0])
+    processed_result.all_seeds.insert(0, processed_result.all_seeds[0])
+    processed_result.all_subseeds.insert(0, processed_result.all_subseeds[0])
 
     return processed_result
+
+
+def select_grid_images(processed, z_count, include_sub_grids, include_lone_images):
+    for field in ("images", "infotexts", "all_prompts", "all_seeds", "all_subseeds"):
+        values = getattr(processed, field)
+        grids = values[:1 + z_count] if include_sub_grids else values[:1]
+        cells = values[1 + z_count:] if include_lone_images else []
+        setattr(processed, field, grids + cells)
+
+
+def gallery_result(processed):
+    # Like Processed.js(), sample arrays start at index_of_first_image, excluding the main grid.
+    if len(processed.images) > 1:
+        for field in ("all_prompts", "all_seeds", "all_subseeds"):
+            setattr(processed, field, getattr(processed, field)[processed.index_of_first_image:])
+    return processed
 
 
 class SharedSettingsStackHelper(object):
@@ -653,7 +681,7 @@ class Script(scripts.Script):
             else:
                 valslist = csv_string_to_list_strip(vals)
 
-            if opt.type == int:
+            if opt.type in (int, parse_seed):
                 valslist_ext = []
 
                 for val in valslist:
@@ -802,6 +830,7 @@ class Script(scripts.Script):
                     second_axes_processed = 'y'
 
         grid_infotext = [None] * (1 + len(zs))
+        chunk_origin = (0, 0, 0)
 
         def cell(x, y, z, ix, iy, iz):
             if shared.state.interrupted or state.stopping_generation:
@@ -819,14 +848,16 @@ class Script(scripts.Script):
             y_opt.apply(pc, y, ys)
             z_opt.apply(pc, z, zs)
 
+            # Grid chunks use local coordinates for drawing, but seeds vary across the whole plot.
+            ix += chunk_origin[0]
+            iy += chunk_origin[1]
+            iz += chunk_origin[2]
             xdim = len(xs) if vary_seeds_x else 1
             ydim = len(ys) if vary_seeds_y else 1
-            if vary_seeds_x:
-                pc.seed += ix
-            if vary_seeds_y:
-                pc.seed += iy * xdim
-            if vary_seeds_z:
-                pc.seed += iz * xdim * ydim
+            offset = (ix if vary_seeds_x else 0) + (iy * xdim if vary_seeds_y else 0) + (iz * xdim * ydim if vary_seeds_z else 0)
+            if offset and pc.seed != -1:
+                # Individual PNGs retain the starting label and the effective number.
+                pc.seed += offset
 
             try:
                 res = process_images(pc)
@@ -938,12 +969,12 @@ class Script(scripts.Script):
                     pc.extra_generation_params["X Type"] = x_opt.label
                     pc.extra_generation_params["X Values"] = x_values
                     if x_opt.label in ["Seed", "Var. seed"] and not no_fixed_seeds:
-                        pc.extra_generation_params["Fixed X Values"] = ", ".join([str(x) for x in xs])
+                        pc.extra_generation_params["Fixed X Values"] = ", ".join(str(normalize_seed(v)) for v in xs)
                 if y_opt.label != 'Nothing':
                     pc.extra_generation_params["Y Type"] = y_opt.label
                     pc.extra_generation_params["Y Values"] = y_values
                     if y_opt.label in ["Seed", "Var. seed"] and not no_fixed_seeds:
-                        pc.extra_generation_params["Fixed Y Values"] = ", ".join([str(y) for y in ys])
+                        pc.extra_generation_params["Fixed Y Values"] = ", ".join(str(normalize_seed(v)) for v in ys)
                 grid_infotext[subgrid_index] = processing.create_infotext(pc, pc.all_prompts, pc.all_seeds, pc.all_subseeds)
 
             if grid_infotext[0] is None:
@@ -952,7 +983,7 @@ class Script(scripts.Script):
                     pc.extra_generation_params["Z Type"] = z_opt.label
                     pc.extra_generation_params["Z Values"] = z_values
                     if z_opt.label in ["Seed", "Var. seed"] and not no_fixed_seeds:
-                        pc.extra_generation_params["Fixed Z Values"] = ", ".join([str(z) for z in zs])
+                        pc.extra_generation_params["Fixed Z Values"] = ", ".join(str(normalize_seed(v)) for v in zs)
                 grid_infotext[0] = processing.create_infotext(pc, pc.all_prompts, pc.all_seeds, pc.all_subseeds)
 
             return res
@@ -963,16 +994,17 @@ class Script(scripts.Script):
 
                 # Determine which axis has the most values
                 axis_lengths = {
-                    'x': (len(xs), xs, x_opt, 'X'),
-                    'y': (len(ys), ys, y_opt, 'Y'),
-                    'z': (len(zs), zs, z_opt, 'Z')
+                    'x': (len(xs), xs),
+                    'y': (len(ys), ys),
+                    'z': (len(zs), zs)
                 }
 
                 # Find the axis with the most values
                 main_axis = max(axis_lengths.items(), key=lambda x: x[1][0])[0]
-                length, values, opt, axis_name = axis_lengths[main_axis]
+                length, values = axis_lengths[main_axis]
 
                 if length > 1:  # Only process if we have more than one value
+                    final_processed = None
                     chunks = [values[i:i + items_per_grid] for i in range(0, length, items_per_grid)]
 
                     for chunk_idx, chunk in enumerate(chunks):
@@ -996,31 +1028,14 @@ class Script(scripts.Script):
                             'margin_size': margin_size
                         }
 
+                        chunk_origin = tuple(chunk_idx * items_per_grid if axis == main_axis else 0 for axis in "xyz")
+                        grid_infotext = [None] * (1 + len(zs))
                         chunk_processed = draw_xyz_grid(**grid_args)
+                        if not chunk_processed.images:
+                            return gallery_result(final_processed) if final_processed is not None else chunk_processed
+                        chunk_processed.infotexts[0] = grid_infotext[0]
 
-                        # Keep only necessary data
-                        if include_lone_images:
-                            z_count = len(grid_args['zs'])
-                            main_grid = chunk_processed.images[0]
-                            individual_images = chunk_processed.images[z_count + 1:]
-                            chunk_processed.images = [main_grid] + individual_images
-
-                            main_info = chunk_processed.infotexts[0]
-                            individual_infos = chunk_processed.infotexts[z_count + 1:]
-                            chunk_processed.infotexts = [main_info] + individual_infos
-
-                            main_prompt = chunk_processed.all_prompts[0]
-                            individual_prompts = chunk_processed.all_prompts[z_count + 1:]
-                            chunk_processed.all_prompts = [main_prompt] + individual_prompts
-
-                            main_seed = chunk_processed.all_seeds[0]
-                            individual_seeds = chunk_processed.all_seeds[z_count + 1:]
-                            chunk_processed.all_seeds = [main_seed] + individual_seeds
-                        else:
-                            chunk_processed.images = [chunk_processed.images[0]]
-                            chunk_processed.all_prompts = [chunk_processed.all_prompts[0]]
-                            chunk_processed.all_seeds = [chunk_processed.all_seeds[0]]
-                            chunk_processed.infotexts = [chunk_processed.infotexts[0]]
+                        select_grid_images(chunk_processed, len(grid_args['zs']), False, include_lone_images)
 
                         # Save images immediately
                         if opts.grid_save:
@@ -1034,28 +1049,24 @@ class Script(scripts.Script):
                                     extension=opts.grid_format,
                                     prompt=chunk_processed.all_prompts[i],
                                     seed=chunk_processed.all_seeds[i],
-                                    grid=True if i == 0 else False,
+                                    grid=i == 0,
                                     p=chunk_processed
                                 )
 
                         # Store only essential information for final results
-                        if chunk_idx == 0:
+                        if final_processed is None:
                             final_processed = chunk_processed
                         else:
                             final_processed.images.extend(chunk_processed.images)
                             final_processed.all_prompts.extend(chunk_processed.all_prompts)
                             final_processed.all_seeds.extend(chunk_processed.all_seeds)
+                            final_processed.all_subseeds.extend(chunk_processed.all_subseeds)
                             final_processed.infotexts.extend(chunk_processed.infotexts)
 
-                        # Clear unnecessary references and force garbage collection
-                        chunk_processed.images = []
-                        chunk_processed.all_prompts = []
-                        chunk_processed.all_seeds = []
-                        chunk_processed.infotexts = []
                         del chunk_processed
                         gc.collect()
 
-                    return final_processed
+                    return gallery_result(final_processed)
 
             # Handle either skip_grid or normal processing without items_per_grid
             if skip_grid:
@@ -1065,6 +1076,7 @@ class Script(scripts.Script):
                 processed.infotexts = []
                 processed.all_prompts = []
                 processed.all_seeds = []
+                processed.all_subseeds = []
 
                 total = len(xs) * len(ys) * len(zs)
                 done = 0
@@ -1081,6 +1093,7 @@ class Script(scripts.Script):
                                 processed.infotexts.extend(proc.infotexts)
                                 processed.all_prompts.extend(proc.all_prompts)
                                 processed.all_seeds.extend(proc.all_seeds)
+                                processed.all_subseeds.extend(proc.all_subseeds)
 
                             done += 1
                             print(f"Processing image {done}/{total}")
@@ -1180,40 +1193,5 @@ class Script(scripts.Script):
                                 p=processed
                             )
 
-                # Organize the final image list
-                if include_lone_images:
-                    # Keep main grid, sub-grids (if enabled), and individual images
-                    main_grid = processed.images[0]
-                    sub_grids = processed.images[1:z_count + 1] if include_sub_grids else []
-                    individual_images = processed.images[z_count + 1:]
-                    processed.images = [main_grid] + sub_grids + individual_images
-
-                    # Adjust other lists accordingly
-                    main_info = processed.infotexts[0]
-                    sub_infos = processed.infotexts[1:z_count + 1] if include_sub_grids else []
-                    individual_infos = processed.infotexts[z_count + 1:]
-                    processed.infotexts = [main_info] + sub_infos + individual_infos
-
-                    main_prompt = processed.all_prompts[0]
-                    sub_prompts = processed.all_prompts[1:z_count + 1] if include_sub_grids else []
-                    individual_prompts = processed.all_prompts[z_count + 1:]
-                    processed.all_prompts = [main_prompt] + sub_prompts + individual_prompts
-
-                    main_seed = processed.all_seeds[0]
-                    sub_seeds = processed.all_seeds[1:z_count + 1] if include_sub_grids else []
-                    individual_seeds = processed.all_seeds[z_count + 1:]
-                    processed.all_seeds = [main_seed] + sub_seeds + individual_seeds
-                elif include_sub_grids:
-                    # Keep only the main grid and sub-grids
-                    processed.images = processed.images[:z_count + 1]
-                    processed.infotexts = processed.infotexts[:z_count + 1]
-                    processed.all_prompts = processed.all_prompts[:z_count + 1]
-                    processed.all_seeds = processed.all_seeds[:z_count + 1]
-                else:
-                    # Keep only the main grid
-                    processed.images = [processed.images[0]]
-                    processed.infotexts = [processed.infotexts[0]]
-                    processed.all_prompts = [processed.all_prompts[0]]
-                    processed.all_seeds = [processed.all_seeds[0]]
-
-                return processed
+                select_grid_images(processed, z_count, include_sub_grids, include_lone_images)
+                return gallery_result(processed)

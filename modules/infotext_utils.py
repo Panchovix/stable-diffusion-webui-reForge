@@ -9,6 +9,7 @@ import sys
 
 import gradio as gr
 from modules.paths import data_path
+from modules.seed_utils import seed_for_display
 from modules import shared, ui_tempdir, script_callbacks, processing, infotext_versions, images, prompt_parser, errors
 from PIL import Image
 
@@ -189,6 +190,13 @@ def _paste_value(output, value):
         return gr.skip()
 
 
+def pasted_field_value(params, key):
+    # Missing or skipped seed fields must leave the current input unchanged.
+    if key in ("Seed", "Variation seed") and key in params:
+        return seed_for_display(params, variation=key == "Variation seed")
+    return params.get(key)
+
+
 def _gallery_field_value(params, name, target):
     if name in shared.opts.infotext_skip_pasting:
         return None
@@ -198,7 +206,7 @@ def _gallery_field_value(params, name, target):
         if name == "Schedule type" and "Schedule type" not in params and "Sampler" not in params:
             return None
         return target(params)
-    return params.get(target)
+    return pasted_field_value(params, target)
 
 
 def _gallery_transfer(image_fn, image_outputs, fields):
@@ -227,7 +235,7 @@ def _gallery_transfer(image_fn, image_outputs, fields):
                 raw = _gallery_field_value(params, name, target)
             else:
                 name, output = entry
-                raw = params.get(name)
+                raw = pasted_field_value(params, name)
             pasted.append(_paste_value(output, raw))
         return results + pasted
 
@@ -478,7 +486,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
                 v = unquote(v)
 
             m = re_imagesize.match(v)
-            if m is not None:
+            if m is not None and k not in ("Seed", "Variation seed", "Seed text", "Variation seed text", "X Values", "Y Values", "Z Values"):
                 res[f"{k}-1"] = m.group(1)
                 res[f"{k}-2"] = m.group(2)
             else:
@@ -731,7 +739,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
                     errors.report(f"Error executing {key}", exc_info=True)
                     v = None
             else:
-                v = params.get(key, None)
+                v = pasted_field_value(params, key)
 
             res.append(_paste_value(output, v))
 

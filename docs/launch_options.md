@@ -136,7 +136,7 @@ Here `models/` means the active models root. Use [`--models-dir`](#base-director
 | --- | --- |
 | `--autolaunch`, `--auto-launch` | Open the default browser on initial launch, including in remote mode. The default **Local** setting opens it only for local launches. |
 | `--theme` `MODE` | Request `light` or `dark` through Gradio's `__theme` URL parameter. |
-| `--use-textbox-seed` | Use a text field for the seed to enter long values without numeric step controls. |
+| `--use-textbox-seed` | Start the Seed field blank instead of `-1`. Both select a random seed. Text and long numbers work with or without this flag. |
 | `--styles-file` `PATH` | Load prompt styles from a CSV file or a quoted filename pattern such as `"styles/*.csv"`. Repeat for more files. Supplying a path replaces the default `styles.csv` in the data directory. |
 | `--ui-debug-mode` | Start a reduced UI for development. Load scripts and Lanczos while skipping normal model discovery, initial checkpoint loading and other initialization steps. |
 | `--gradio-debug` | Pass `debug=True` to Gradio when launching the UI. |

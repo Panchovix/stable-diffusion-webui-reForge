@@ -40,11 +40,13 @@ def check_gallery_seeds():
     req = SimpleNamespace(username="test")
 
     expected = []
+    labels = []
     result_image = Image.new("RGB", (80, 80))
 
     def finish_processing(p):
         assert (p.batch_size, p.n_iter, p.do_not_save_grid, p.enable_hr) == (1, 1, True, True)
         assert (p.seed, p.subseed) == expected.pop(0)
+        labels.append((p.seed_text, p.subseed_text))
         assert p.subseed_strength == 0.5
         processing.fix_seed(p)
         text = upscale_infotext(p.seed, p.subseed)
@@ -66,7 +68,7 @@ def check_gallery_seeds():
     with mock.patch.object(scripts, "scripts_txt2img", runner), \
          mock.patch.object(processing, "process_images", side_effect=finish_processing), \
          mock.patch.dict(shared.opts.data, {"hires_button_gallery_inset": False}):
-        expected.append(("12", "22"))
+        expected.append((12, 22))
         items, text, html, _ = upscale("2")
         data = json.loads(text)
         assert items[2] is result_image and len(items) == 4
@@ -89,14 +91,20 @@ def check_gallery_seeds():
         assert data["all_negative_prompts"] == ["old negative", "processed negative", " old negative "]
         assert (data["prompt"], data["negative_prompt"]) == (" a cat ", "old negative")
 
-        expected.append(("91", "92"))
+        expected.append((91, 92))
         _, text, _, _ = upscale(2, images=items, generation_info=text)
         assert json.loads(text)["infotexts"][2] == upscale_infotext(91, 92)
+
+        with_text = json.loads(info)
+        with_text["infotexts"][1] = infotext(2754877823, 21) + ', Seed text: "Rinkah-2027"'
+        expected.append((2754877823, 21))
+        upscale(1, seed="different", subseed="another", generation_info=json.dumps(with_text))
+        assert labels[-1] == ("Rinkah-2027", None)
 
         stale = json.loads(text)
         del stale["all_prompts"]
         stale["all_negative_prompts"] = ["stale negative"]
-        expected.append(("11", "21"))
+        expected.append((11, 21))
         _, text, _, _ = upscale(1, images=items, generation_info=json.dumps(stale))
         data = json.loads(text)
         assert data["all_prompts"] == [" processed cat ", "processed cat", "a cat"]
@@ -201,7 +209,7 @@ def check_gallery_seeds():
         with mock.patch.object(scripts, "scripts_txt2img", runner), \
              mock.patch.object(processing, "process_images", side_effect=finish_processing), \
              mock.patch.dict(shared.opts.data, {"txt2img_upscale_same_seed": True}):
-            expected.append((str(seed), str(subseed + 1)))
+            expected.append((seed, subseed + 1))
             _, text, _, _ = upscale(start + 1, images=items, generation_info=text)
             assert json.loads(text)["infotexts"][start + 1] == upscale_infotext(seed, subseed + 1)
     assert not expected
